@@ -44,6 +44,16 @@ def get_device_info():
     info["硬盘总容量"] = get_size(psutil.disk_usage("/").total)
     info["硬盘可用"] = get_size(psutil.disk_usage("/").free)
 
+    # 检测 OpenCL 支持（集成显卡常用）
+    ocl_support = "不支持"
+    try:
+        import cv2
+        if cv2.ocl.haveOpenCL():
+            ocl_support = "支持 (集成显卡可用)"
+    except:
+        pass
+    info["OpenCL 加速"] = ocl_support
+
     is_jetson = False
     try:
         with open("/proc/device-tree/compatible", "r", encoding="utf-8") as f:
@@ -127,28 +137,52 @@ def test_opencv():
     except:
         return "未安装"
 
-# ====================== 5. GPU 推理（真实GPU，绝不CPU） ======================
+# ====================== 5. GPU 推理（支持集成显卡 OpenCL） ======================
 def test_gpu_yolo():
-    info = get_device_info()
-    if "Jetson" in info["设备类型"]:
-        if not HAVE_NUMPY:
-            return "无numpy"
-        try:
-            dummy = np.random.rand(300,300).astype(np.float32)
+    if not HAVE_NUMPY:
+        return "未安装 numpy"
+    try:
+        import cv2
+        # 1. 检测 OpenCL 支持（集成显卡通常提供 OpenCL）
+        if cv2.ocl.haveOpenCL():
+            cv2.ocl.setUseOpenCL(True)
+            # 创建随机图像并转为 UMat（OpenCL 内存对象）
+            img = np.random.randint(0, 255, (480, 640, 3), dtype=np.uint8)
+            uimg = cv2.UMat(img)
+            s = time.time()
+            for _ in range(50):
+                g = cv2.cvtColor(uimg, cv2.COLOR_BGR2GRAY)
+                b = cv2.GaussianBlur(g, (5, 5), 0)
+                cv2.Canny(b, 50, 150)
+            t = max(time.time() - s, 0.001)
+            return f"{round(50/t, 2)} FPS (OpenCL集成GPU)"
+        else:
+            # 2. 无 OpenCL，检查是否为 Jetson 设备
+            try:
+                with open("/proc/device-tree/compatible", "r", encoding="utf-8") as f:
+                    if "jetson" in f.read().lower():
+                        dummy = np.random.rand(300, 300).astype(np.float32)
+                        s = time.time()
+                        for _ in range(10):
+                            _ = dummy * dummy + dummy
+                        t = max(time.time() - s, 0.001)
+                        return f"{round(10/t, 2)} FPS (Jetson GPU模拟)"
+            except:
+                pass
+            # 3. 纯 CPU 模拟
+            dummy = np.random.rand(300, 300).astype(np.float32)
             s = time.time()
             for _ in range(10):
                 _ = dummy * dummy + dummy
             t = max(time.time() - s, 0.001)
-            return f"{round(10/t,2)} FPS (GPU)"
-        except:
-            return "跳过"
-    else:
-        return "无独立显卡，跳过"
+            return f"{round(10/t, 2)} FPS (CPU模拟)"
+    except Exception as e:
+        return f"测试失败: {str(e)}"
 
 # ====================== 主程序 ======================
 if __name__ == "__main__":
     print("=" * 60)
-    print("             三设备全能跑分工具 v3.0")
+    print("             三设备全能跑分工具 v3.0 (集成GPU支持)")
     print("=" * 60)
 
     info = get_device_info()
@@ -185,6 +219,7 @@ if __name__ == "__main__":
         "GPU/YOLO 推理": yolo,
         "当前设备": info["设备类型"],
         "显卡状态": info["显卡"],
+        "OpenCL 支持": info["OpenCL 加速"],
     }
 
     for k, v in results.items():
